@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Шахматы</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;min-height:100dvh;background:var(--tg-theme-bg-color,#14151f);color:var(--tg-theme-text-color,#eef0f8);font-family:-apple-system,'Segoe UI',Roboto,sans-serif;user-select:none}
+#wrap{max-width:460px;margin:0 auto;padding:10px 12px calc(16px + env(safe-area-inset-bottom))}
+header,.row{display:flex;gap:8px;align-items:center;justify-content:space-between;margin-bottom:8px}
+button,.pill,select{font:600 14px inherit;font-family:inherit;color:inherit;background:var(--tg-theme-secondary-bg-color,#1f2233);border:1px solid #8884;border-radius:20px;padding:9px 14px;text-decoration:none}
+.row>*{flex:1;text-align:center}
+.on{background:#4f7a52;color:#fff}
+#info{min-height:74px;font-size:14px;line-height:1.4;margin:4px 0 8px}
+#msg{min-height:22px;text-align:center;font-weight:700;margin:6px 0}
+#board{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));grid-template-rows:repeat(8,minmax(0,1fr));aspect-ratio:1;width:100%;max-width:58dvh;margin:auto;border-radius:6px;overflow:hidden;container-type:inline-size}
+.sq{position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center;font-size:9.6cqw;line-height:1;background:#ecdfc0;min-width:0;min-height:0}
+.d{background:#7d9b69}
+.sel{box-shadow:inset 0 0 0 4px #f2b705}
+.hint{box-shadow:inset 0 0 0 4px #2f80ed}
+.chk{background:#e0645c}
+.can::after{content:'';position:absolute;width:28%;height:28%;border-radius:50%;background:#0005}
+.w{color:#fff;text-shadow:0 0 2px #000,0 0 2px #000}
+.b{color:#161616}
+.sq small{position:absolute;left:2px;bottom:1px;font-size:2.6cqw;color:#0008}
+.shake{animation:s .3s}
+@keyframes s{33%{transform:translateX(-6px)}66%{transform:translateX(6px)}}
+#set{display:none;margin-bottom:8px;font-size:14px}
+</style>
+</head>
+<body>
+<div id="wrap">
+<header><a class="pill" href="index.html">← Меню</a><b>♞ Шахматы</b><button id="gear">⚙️</button></header>
+<label id="set"><input type="checkbox" id="save"> Сохранять прогресс/рекорд</label>
+<div class="row"><button id="tabL">Обучение</button><button id="tabG">Игра с ботом</button></div>
+<div class="row" id="navL"><select id="list"></select></div>
+<div class="row" id="navG"><select id="lvl"><option value="1">Новичок</option><option value="2" selected>Любитель</option><option value="3">Сложный</option></select></div>
+<div id="info"></div>
+<div id="board"></div>
+<div id="msg"></div>
+<div class="row"><button id="b1"></button><button id="b2"></button></div>
+</div>
+<script>
+const $=id=>document.getElementById(id), tg=window.Telegram&&Telegram.WebApp;
+if(tg){tg.ready();tg.expand();try{tg.disableVerticalSwipes()}catch(e){}try{tg.setHeaderColor(tg.themeParams.bg_color||'#14151f')}catch(e){}}
+const buzz=t=>{try{tg.HapticFeedback.notificationOccurred(t)}catch(e){}};
+
+/* ===== Правила ===== */
+const START='rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR';
+const sq=n=>(8-n[1])*8+n.charCodeAt(0)-97;
+const isW=p=>p!==''&&p===p.toUpperCase();
+function make(fen,cr='',ep=''){
+  const b=[];
+  for(const c of fen.replace(/\//g,'')) if(c>='1'&&c<='8') for(let i=0;i<+c;i++) b.push(''); else b.push(c);
+  return {b,w:true,cr,ep:ep?sq(ep):-1,half:0};
+}
+const DIAG=[[1,1],[1,-1],[-1,1],[-1,-1]], LINE=[[1,0],[-1,0],[0,1],[0,-1]];
+const DIRS={b:DIAG,r:LINE,q:DIAG.concat(LINE),k:DIAG.concat(LINE),n:[[1,2],[2,1],[-1,2],[-2,1],[1,-2],[2,-1],[-1,-2],[-2,-1]]};
+const on=(r,c)=>r>=0&&r<8&&c>=0&&c<8;
+function attacked(b,t,byW){
+  if(t<0) return false;
+  const R=t>>3,C=t&7, at=(r,c,p)=>on(r,c)&&b[r*8+c]===(byW?p.toUpperCase():p);
+  const pr=R+(byW?1:-1);
+  if(at(pr,C-1,'p')||at(pr,C+1,'p')) return true;
+  if(DIRS.n.some(([y,x])=>at(R+y,C+x,'n'))||DIRS.k.some(([y,x])=>at(R+y,C+x,'k'))) return true;
+  return DIRS.q.some(([y,x])=>{
+    for(let r=R+y,c=C+x;on(r,c);r+=y,c+=x){
+      if(!b[r*8+c]) continue;
+      return at(r,c,'q')||at(r,c,y&&x?'b':'r');
+    }
+    return false;
+  });
+}
+const inCheck=(s,w=s.w)=>attacked(s.b,s.b.indexOf(w?'K':'k'),!w);
+function pseudo(s,f){
+  const p=s.b[f],w=isW(p),t=p.toLowerCase(),R=f>>3,C=f&7,out=[];
+  const add=(to,x)=>out.push({f,t:to,x});
+  const enemy=i=>s.b[i]&&isW(s.b[i])!==w;
+  if(t==='p'){
+    const d=w?-1:1,r=R+d;
+    if(!on(r,C)) return out;
+    if(!s.b[r*8+C]){add(r*8+C); if(R===(w?6:1)&&!s.b[(r+d)*8+C]) add((r+d)*8+C,'two');}
+    for(const c of [C-1,C+1]) if(on(r,c)){const i=r*8+c; if(enemy(i)) add(i); else if(i===s.ep) add(i,'ep');}
+    return out;
+  }
+  for(const [y,x] of DIRS[t]){
+    for(let r=R+y,c=C+x;on(r,c);r+=y,c+=x){
+      const i=r*8+c;
+      if(!s.b[i]||enemy(i)) add(i);
+      if(s.b[i]||t==='n'||t==='k') break;
+    }
+  }
+  if(t==='k'&&f===(w?60:4)&&!attacked(s.b,f,!w)){
+    const free=a=>a.every(i=>!s.b[i]), safe=i=>!attacked(s.b,i,!w), rook=w?'R':'r';
+    if(s.cr.includes(w?'K':'k')&&s.b[f+3]===rook&&free([f+1,f+2])&&safe(f+1)) add(f+2,'O');
+    if(s.cr.includes(w?'Q':'q')&&s.b[f-4]===rook&&free([f-1,f-2,f-3])&&safe(f-1)) add(f-2,'OO');
+  }
+  return out;
+}
+function apply(s,m){
+  const b=s.b.slice(),p=b[m.f],w=isW(p);
+  const half=(b[m.t]||p.toLowerCase()==='p')?0:s.half+1;
+  b[m.t]=p;b[m.f]='';
+  if(m.x==='ep') b[m.t+(w?8:-8)]='';
+  if(m.x==='O'){b[m.f+1]=b[m.f+3];b[m.f+3]='';}
+  if(m.x==='OO'){b[m.f-1]=b[m.f-4];b[m.f-4]='';}
+  if(p.toLowerCase()==='p'&&(m.t<8||m.t>55)) b[m.t]=w?'Q':'q';
+  let cr=s.cr;
+  for(const [i,l] of [[60,'KQ'],[4,'kq'],[63,'K'],[56,'Q'],[7,'k'],[0,'q']])
+    if(m.f===i||m.t===i) for(const c of l) cr=cr.replace(c,'');
+  return {b,w:!s.w,cr,ep:m.x==='two'?(m.f+m.t)/2:-1,half};
+}
+const legal=(s,f)=>pseudo(s,f).filter(m=>!inCheck(apply(s,m),s.w));
+const all=s=>s.b.flatMap((p,i)=>p&&isW(p)===s.w?legal(s,i):[]);
+
+/* ===== Бот ===== */
+const VAL={p:100,n:310,b:330,r:500,q:900,k:0};
+function score(s){
+  let v=0;
+  s.b.forEach((p,i)=>{
+    if(!p) return;
+    const t=p.toLowerCase(),center=7-Math.abs(3.5-(i>>3))-Math.abs(3.5-(i&7));
+    v+=(VAL[t]+(t==='k'||t==='r'?0:center*5))*(isW(p)?1:-1);
+  });
+  return s.w?v:-v;
+}
+function search(s,d,a,b){
+  if(!d) return inCheck(s)&&!all(s).length?-1e5:score(s);
+  const ms=all(s).sort((x,y)=>(s.b[y.t]?1:0)-(s.b[x.t]?1:0));
+  if(!ms.length) return inCheck(s)?-1e5-d:0;
+  for(const m of ms){a=Math.max(a,-search(apply(s,m),d-1,-b,-a)); if(a>=b) break;}
+  return a;
+}
+function botMove(s,level){
+  let best,top=-1e9;
+  for(const m of all(s)){
+    const v=-search(apply(s,m),level-1,-1e9,1e9)+Math.random()*(level===1?120:8);
+    if(v>top){top=v;best=m;}
+  }
+  return best;
+}
+
+/* ===== Уроки ===== */
+const E='8/8/8/8/8/8/8/';
+const L=[
+['Ладья','Ходит по прямой на любое расстояние. Соберите все звёзды.',E+'R7',{stars:['a5','e5','e8']}],
+['Слон','Ходит только по диагонали и всегда остаётся на своём цвете.',E+'2B5',{stars:['f4','d6','a3']}],
+['Ферзь','Самая сильная фигура: ходит как ладья и слон вместе.',E+'3Q4',{stars:['d5','h5','e8']}],
+['Конь','Ходит буквой «Г» и умеет перепрыгивать через фигуры.',E+'1N6',{stars:['c3','e4','f6']}],
+['Король','Ходит на одну клетку в любую сторону. Его нужно беречь.',E+'4K3',{stars:['e2','f3','g3']}],
+['Пешка: ход','Идёт только вперёд. С начальной клетки может шагнуть сразу на две.','8/8/8/8/8/8/4P3/8',{stars:['e4','e5']}],
+['Пешка: взятие','А бьёт пешка по диагонали. Возьмите чёрную пешку.','8/8/8/3p4/4P3/8/8/8',{ok:['e4d5']}],
+['Превращение','Дойдя до края доски, пешка превращается в фигуру (здесь в ферзя).','8/1P6/8/8/8/8/8/8',{ok:['b7b8']}],
+['Защита от шаха','Королю шах. Нужно уйти, закрыться или взять нападающего.','4r2k/8/8/8/8/8/8/4K3',{any:1}],
+['Мат в 1 ход','Мат: шах, от которого нет спасения. Поставьте мат по последней горизонтали.','6k1/5ppp/8/8/8/8/8/R5K1',{mate:1}],
+['Рокировка','Король идёт на две клетки к ладье, а ладья перепрыгивает через него. Нажмите на короля.','4k3/8/8/8/8/8/5PPP/4K2R',{ok:['e1g1']},'K'],
+['Взятие на проходе','Чёрная пешка только что прыгнула d7–d5. Возьмите её так, будто она шагнула на одну клетку.','4k3/8/8/3pP3/8/8/8/4K3',{ok:['e5d6']},'','d6'],
+['Тактика: вилка','Нападите конём сразу на короля и ладью.','2r1k3/8/8/1N6/8/8/8/4K3',{ok:['b5d6']}],
+['Тактика: связка','Свяжите коня: пусть он не может уйти, потому что за ним король.','4k3/8/2n5/8/8/8/8/4KB2',{ok:['f1b5']}],
+['Дебют: центр','Начинайте с центра: продвиньте на две клетки королевскую или ферзевую пешку.',START,{ok:['e2e4','d2d4']}],
+['Дебют: фигуры','Дальше выводите коней и слонов. Сделайте развивающий ход.','rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR',{ok:['g1f3','b1c3','f1c4']}],
+['Мат двумя ладьями','Одна ладья отрезает горизонталь, другая даёт мат.','4k3/R7/8/8/8/8/8/1R4K1',{mate:1}],
+['Мат ферзём','Ферзь матует вплотную, если его защищает король.','7k/8/5K2/8/8/8/8/6Q1',{mate:1}]
+];
+
+/* ===== Интерфейс ===== */
+const ICON={k:'♚',q:'♛',r:'♜',b:'♝',n:'♞',p:'♟'};
+const store={
+  get(k){try{return localStorage.getItem(k)}catch(e){return null}},
+  set(k,v){try{localStorage.setItem(k,v)}catch(e){}},
+  del(k){try{localStorage.removeItem(k)}catch(e){}}
+};
+let saving=store.get('arcade_save_enabled')==='1';
+let done=new Set(), wins=0;
+if(saving){try{done=new Set(JSON.parse(store.get('chess_lessons')||'[]'))}catch(e){} wins=+store.get('chess_best')||0;}
+function persist(){if(saving){store.set('chess_lessons',JSON.stringify([...done]));store.set('chess_best',wins);}}
+
+let mode='L',n=0,s,sel=-1,moves=[],stars=new Set(),hint=-1,over=false,history=[],timer;
+
+function draw(){
+  const king=inCheck(s)?s.b.indexOf(s.w?'K':'k'):-1;
+  $('board').innerHTML=s.b.map((p,i)=>{
+    const r=i>>3,c=i&7;
+    let cls='sq'+((r+c)%2?' d':'')+(i===sel?' sel':'')+(i===hint?' hint':'')+(i===king?' chk':'')+(moves.some(m=>m.t===i)?' can':'');
+    const piece=p?`<span class="${isW(p)?'w':'b'}">${ICON[p.toLowerCase()]}\uFE0E</span>`:stars.has(i)?'⭐':'';
+    const mark=(c===0?8-r:'')+(r===7?'abcdefgh'[c]:'');
+    return `<div class="${cls}" data-i="${i}">${piece}<small>${mark}</small></div>`;
+  }).join('');
+}
+function fillList(){
+  $('list').innerHTML=L.map((l,i)=>`<option value="${i}">${done.has(i)?'✅':'▫️'} ${i+1}. ${l[0]}</option>`).join('');
+  $('list').value=n;
+}
+function reset(){
+  clearTimeout(timer);sel=hint=-1;moves=[];over=false;history=[];$('msg').textContent='';
+}
+function lesson(i){
+  reset();n=i;const [name,text,fen,goal,cr,ep]=L[i];
+  s=make(fen,cr,ep);stars=new Set((goal.stars||[]).map(sq));
+  $('info').innerHTML=`<b>${name}</b><br>${text}`;fillList();draw();
+}
+function game(){
+  reset();s=make(START,'KQkq');stars=new Set();
+  $('info').innerHTML=`Вы играете белыми. Советы: занимайте центр, выводите фигуры, делайте рокировку.<br>Побед: <b>${wins}</b>`;draw();
+}
+function setMode(m){
+  mode=m;
+  $('tabL').className=m==='L'?'on':'';$('tabG').className=m==='G'?'on':'';
+  $('navL').style.display=m==='L'?'':'none';$('navG').style.display=m==='G'?'':'none';
+  $('b1').textContent=m==='L'?'💡 Подсказка':'↩️ Отменить ход';
+  $('b2').textContent=m==='L'?'Дальше':'Новая партия';
+  m==='L'?lesson(n):game();
+}
+function finish(){
+  const draws=!all(s).length?(inCheck(s)?'':'Пат. Ничья'):s.half>=100?'Ничья: правило 50 ходов':s.b.filter(Boolean).length===2?'Ничья: остались два короля':null;
+  if(draws===null){$('msg').textContent=inCheck(s)?'Шах!':'';return false;}
+  over=true;
+  if(!draws){
+    const won=!s.w;
+    $('msg').textContent=won?'Мат! Вы победили 🎉':'Мат. Победил бот';
+    if(won){wins++;persist();}
+    buzz(won?'success':'error');
+  } else $('msg').textContent=draws;
+  return true;
+}
+function solved(){
+  over=true;done.add(n);persist();fillList();
+  $('msg').textContent='Верно! 🎉';buzz('success');
+}
+function play(m){
+  const goal=L[n][3], next=apply(s,m);
+  sel=hint=-1;moves=[];
+  if(mode==='G'){
+    history.push(s);s=next;
+    if(!finish()){
+      draw();$('msg').textContent+=' Бот думает…';
+      timer=setTimeout(()=>{s=apply(s,botMove(s,+$('lvl').value));finish();draw();},250);
+    }
+  } else if(goal.stars){
+    s=next;s.w=true;s.ep=-1;stars.delete(m.t);
+    if(!stars.size) solved();
+  } else {
+    const name=i=>'abcdefgh'[i&7]+(8-(i>>3));
+    const good=goal.any||(goal.mate?inCheck(next)&&!all(next).length:goal.ok.includes(name(m.f)+name(m.t)));
+    if(good){s=next;solved();}
+    else{
+      $('msg').textContent='Не тот ход, попробуйте ещё';buzz('error');
+      const el=$('board');el.classList.remove('shake');void el.offsetWidth;el.classList.add('shake');
+    }
+  }
+  draw();
+}
+$('board').onclick=e=>{
+  const cell=e.target.closest('.sq');
+  if(!cell||over||(mode==='G'&&!s.w)) return;
+  const i=+cell.dataset.i, m=moves.find(m=>m.t===i);
+  if(m) return play(m);
+  sel=s.b[i]&&isW(s.b[i])?i:-1;
+  moves=sel<0?[]:legal(s,sel);
+  draw();
+};
+$('b1').onclick=()=>{
+  if(mode==='G'){
+    if(!history.length) return;
+    clearTimeout(timer);
+    if(over&&!s.w&&!all(s).length&&inCheck(s)) return; /* победу не отменяем */
+    s=history.pop();over=false;sel=-1;moves=[];$('msg').textContent='';draw();return;
+  }
+  if(over) return;
+  const goal=L[n][3];
+  const good=all(s).find(m=>{
+    if(goal.stars) return stars.has(m.t);
+    if(goal.any) return true;
+    if(goal.mate){const x=apply(s,m);return inCheck(x)&&!all(x).length;}
+    return goal.ok.some(u=>sq(u.slice(0,2))===m.f&&sq(u.slice(2))===m.t);
+  });
+  if(good){hint=good.f;draw();} else $('msg').textContent='Сначала подведите фигуру ближе к звезде';
+};
+$('b2').onclick=()=>mode==='L'?lesson((n+1)%L.length):game();
+$('list').onchange=e=>lesson(+e.target.value);
+$('lvl').onchange=game;
+$('tabL').onclick=()=>setMode('L');
+$('tabG').onclick=()=>setMode('G');
+$('gear').onclick=()=>{const x=$('set');x.style.display=x.style.display==='block'?'none':'block';};
+$('save').checked=saving;
+$('save').onchange=e=>{
+  saving=e.target.checked;
+  if(saving){store.set('arcade_save_enabled','1');persist();}
+  else['arcade_save_enabled','chess_lessons','chess_best'].forEach(store.del);
+};
+n=Math.max(0,L.findIndex((l,i)=>!done.has(i)));
+setMode('L');
+</script>
+</body>
+</html>
